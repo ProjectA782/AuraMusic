@@ -31,6 +31,12 @@ data class SpotifyHomeSection(
     val albums: List<SpotifyAlbum> = emptyList(),
     val playlists: List<SpotifyPlaylist> = emptyList(),
     val items: List<SpotifyHomeFeedItem> = emptyList(),
+    /**
+     * Release dates (ISO strings) keyed by item id, for cards whose model carries no date of its
+     * own — home feed tracks and albums parsed from GQL. Lets a tile wear the NEW badge when its
+     * release is within the badge window. Empty for shelves that never carried dates.
+     */
+    val releaseDates: Map<String, String> = emptyMap(),
 )
 
 enum class SectionType {
@@ -70,6 +76,7 @@ fun SpotifyHomeFeedItem.Album.toSpotifyAlbum(): SpotifyAlbum =
         name = name,
         albumType = albumType,
         artists = artists,
+        releaseDate = releaseDate,
         images = imageUrl?.let { listOf(SpotifyImage(url = it)) } ?: emptyList(),
         uri = uri,
     )
@@ -91,7 +98,7 @@ fun SpotifyHomeFeedItem.Track.toSpotifyTrack(): SpotifyTrack =
         id = id,
         name = name,
         artists = artists,
-        album = SpotifySimpleAlbum(name = albumName.orEmpty()),
+        album = SpotifySimpleAlbum(name = albumName.orEmpty(), releaseDate = releaseDate),
         durationMs = durationMs,
         uri = uri,
     )
@@ -118,4 +125,5 @@ fun SpotifyTrack.toHomeFeedCard(): SpotifyHomeFeedItem.Track =
         albumName = album?.name,
         durationMs = durationMs,
         imageUrl = album?.images?.firstOrNull()?.url,
+        releaseDate = album?.releaseDate,
     )

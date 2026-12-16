@@ -85,10 +85,11 @@ import com.aura.music.ui.aura.AuraText
 import com.aura.music.ui.aura.LocalAuraPageFocus
 import com.aura.music.ui.aura.apx
 import com.aura.music.ui.component.IconButton
+import com.aura.music.di.ProfileStoreEntryPoint
 import com.aura.music.ui.utils.backToMain
-import com.aura.music.utils.dataStore
 import com.aura.spotify.Spotify
 import com.aura.spotify.SpotifyAuth
+import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -469,6 +470,35 @@ fun SpotifyLoginScreen(navController: NavController) {
                             }
                         }
 
+                        // The jar is process-global across profiles. If a previous profile's
+                        // sp_dc is still in it, Spotify skips the login form, redirects straight
+                        // to open.spotify.com, and the token fetch below fires against the WRONG
+                        // account ("obtaining access token" with no chance to type credentials).
+                        // Expire the session cookies before loading so this profile always gets
+                        // the form. Spotify sets sp_dc with Domain=.spotify.com, so the expiry
+                        // must carry that Domain attribute or it creates a separate host-only
+                        // cookie and leaves the real one untouched. sp_t/dt device identity
+                        // stays: Spotify's login risk check expects it to already be there
+                        // (see factory note above).
+                        for (host in listOf("https://open.spotify.com", "https://accounts.spotify.com")) {
+                            cookieManager.setCookie(
+                                host,
+                                "sp_dc=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Domain=.spotify.com; Path=/",
+                            )
+                            cookieManager.setCookie(
+                                host,
+                                "sp_key=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Domain=.spotify.com; Path=/",
+                            )
+                            cookieManager.setCookie(
+                                host,
+                                "sp_dc=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/",
+                            )
+                            cookieManager.setCookie(
+                                host,
+                                "sp_key=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/",
+                            )
+                        }
+                        cookieManager.flush()
                         loadUrl(SpotifyAuth.LOGIN_URL)
                     }
                 },
@@ -875,7 +905,12 @@ private fun extractAndFetchToken(
 
     scope.launch(Dispatchers.IO) {
         try {
-            context.dataStore.edit { prefs ->
+            val profileDataStore = EntryPointAccessors.fromApplication(
+                context.applicationContext,
+                ProfileStoreEntryPoint::class.java,
+            ).profileStore().activeDataStore()
+
+            profileDataStore.edit { prefs ->
                 prefs[SpotifySpDcKey] = spDc
                 prefs[SpotifySpKeyKey] = spKey
                 prefs.remove(SpotifyAnonymousHomeKey)
@@ -910,7 +945,7 @@ private fun extractAndFetchToken(
 
             Spotify.me().onSuccess { user ->
                 Timber.d("SpotifyLogin: logged in as ${user.displayName} (${user.id})")
-                context.dataStore.edit { prefs ->
+                profileDataStore.edit { prefs ->
                     prefs[SpotifyUsernameKey] = user.displayName ?: user.id
                     prefs[SpotifyUserIdKey] = user.id
                 }
@@ -918,7 +953,7 @@ private fun extractAndFetchToken(
                 Timber.w(e, "SpotifyLogin: could not fetch profile (non-fatal)")
             }
 
-            context.dataStore.edit { prefs ->
+            profileDataStore.edit { prefs ->
                 prefs[SpotifyAccessTokenKey] = token.accessToken
                 prefs[SpotifyTokenExpiryKey] = token.accessTokenExpirationTimestampMs
             }

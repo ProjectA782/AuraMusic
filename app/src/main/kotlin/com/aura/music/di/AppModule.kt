@@ -13,11 +13,13 @@ import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import com.aura.music.constants.MaxSongCacheSizeKey
+import com.aura.music.db.DatabaseDao
 import com.aura.music.db.InternalDatabase
 import com.aura.music.db.MusicDatabase
 import com.aura.music.listentogether.ListenTogetherClient
 import com.aura.music.listentogether.ListenTogetherManager
 import com.aura.music.utils.CrashReporter
+import com.aura.music.utils.ProfileStore
 import com.aura.music.utils.dataStore
 import com.aura.music.utils.get
 import dagger.Module
@@ -50,23 +52,20 @@ object AppModule {
         return CoroutineScope(SupervisorJob() + Dispatchers.Default + handler)
     }
 
-    @Singleton
     @Provides
     fun provideDao(
-        database: InternalDatabase,
-    ) = database.dao
+        database: MusicDatabase,
+    ): DatabaseDao = database
 
-    @Singleton
     @Provides
     fun provideInternalDatabase(
-        @ApplicationContext context: Context,
-    ): InternalDatabase = InternalDatabase.newInternalDatabaseInstance(context)
+        database: MusicDatabase,
+    ): InternalDatabase = database.delegate
 
-    @Singleton
     @Provides
     fun provideDatabase(
-        internalDatabase: InternalDatabase,
-    ): MusicDatabase = MusicDatabase(internalDatabase)
+        profileStore: ProfileStore,
+    ): MusicDatabase = profileStore.activeDatabase()
 
     @Singleton
     @Provides

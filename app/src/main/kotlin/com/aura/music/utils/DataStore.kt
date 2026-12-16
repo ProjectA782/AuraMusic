@@ -29,9 +29,63 @@ import kotlin.properties.ReadOnlyProperty
 import timber.log.Timber
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.ConcurrentHashMap
 
 @Volatile private var dataStoreInstance: DataStore<Preferences>? = null
 private val dataStoreLock = Any()
+private val profileDataStoreDelegates = ConcurrentHashMap<String, ReadOnlyProperty<Context, DataStore<Preferences>>>()
+
+fun Context.dataStoreForProfile(id: String): DataStore<Preferences> {
+    File(filesDir, "profiles/$id").mkdirs()
+    val delegate = profileDataStoreDelegates.getOrPut(id) {
+        preferencesDataStore(name = "profile_${id}_settings")
+    }
+    return delegate.getValue(this, ::dataStore)
+}
+
+/** The active profile's DataStore, resolved through Hilt's ProfileStore. */
+fun Context.activeProfileDataStore(): DataStore<Preferences> =
+    dagger.hilt.android.EntryPointAccessors.fromApplication(
+        applicationContext,
+        com.aura.music.di.ProfileStoreEntryPoint::class.java,
+    ).profileStore().activeDataStore()
+
+/**
+ * Like [rememberPreference] but backed by the active profile's DataStore. Used for per-profile
+ * state (Spotify login tokens/identity): the login flow writes there, so readers must too.
+ */
+@Composable
+fun <T> rememberProfilePreference(
+    key: Preferences.Key<T>,
+    defaultValue: T,
+): MutableState<T> {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val dataStore = remember(context) { context.activeProfileDataStore() }
+
+    val state =
+        remember(dataStore) {
+            dataStore.data
+                .map { it[key] ?: defaultValue }
+                .distinctUntilChanged()
+        }.collectAsStateWithLifecycle(defaultValue)
+
+    return remember(dataStore) {
+        object : MutableState<T> {
+            override var value: T
+                get() = state.value
+                set(value) {
+                    coroutineScope.launch {
+                        dataStore.edit { it[key] = value }
+                    }
+                }
+
+            override fun component1() = value
+
+            override fun component2(): (T) -> Unit = { value = it }
+        }
+    }
+}
 
 val Context.dataStore: DataStore<Preferences>
     get() {
@@ -94,7 +148,11 @@ fun installPreferencesSnapshotCollector(
 }
 
 operator fun <T> DataStore<Preferences>.get(key: Preferences.Key<T>): T? {
-    prefsSnapshot?.let { return it[key] }
+    // The snapshot mirrors only the global store. A per-profile store must never read it,
+    // or profile-scoped keys (Spotify session) silently resolve to the global store's values.
+    if (this === dataStoreInstance) {
+        prefsSnapshot?.let { return it[key] }
+    }
     return runBlocking(Dispatchers.IO) {
         data.first()[key]
     }
@@ -104,7 +162,9 @@ fun <T> DataStore<Preferences>.get(
     key: Preferences.Key<T>,
     defaultValue: T,
 ): T {
-    prefsSnapshot?.let { return it[key] ?: defaultValue }
+    if (this === dataStoreInstance) {
+        prefsSnapshot?.let { return it[key] ?: defaultValue }
+    }
     return runBlocking(Dispatchers.IO) {
         data.first()[key] ?: defaultValue
     }

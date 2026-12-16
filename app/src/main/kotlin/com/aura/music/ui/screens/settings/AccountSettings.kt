@@ -81,6 +81,7 @@ import com.aura.music.ui.component.Material3SettingsItem
 import com.aura.music.ui.screens.settings.integrations.SpotifyAccountContent
 import com.aura.music.utils.Updater
 import com.aura.music.utils.rememberPreference
+import com.aura.music.utils.rememberProfilePreference
 import com.aura.music.viewmodels.AccountSettingsViewModel
 import com.aura.music.viewmodels.HomeViewModel
 
@@ -94,12 +95,12 @@ fun AccountSettings(
 
     val (innerTubeCookie, onInnerTubeCookieChange) = rememberPreference(InnerTubeCookieKey, "")
 
-    var spotifyUsername by rememberPreference(SpotifyUsernameKey, "")
-    var spotifyAccessToken by rememberPreference(SpotifyAccessTokenKey, "")
-    var spotifySpDc by rememberPreference(SpotifySpDcKey, "")
-    var spotifySpKey by rememberPreference(SpotifySpKeyKey, "")
-    var spotifyTokenExpiry by rememberPreference(SpotifyTokenExpiryKey, 0L)
-    var spotifyUserId by rememberPreference(SpotifyUserIdKey, "")
+    var spotifyUsername by rememberProfilePreference(SpotifyUsernameKey, "")
+    var spotifyAccessToken by rememberProfilePreference(SpotifyAccessTokenKey, "")
+    var spotifySpDc by rememberProfilePreference(SpotifySpDcKey, "")
+    var spotifySpKey by rememberProfilePreference(SpotifySpKeyKey, "")
+    var spotifyTokenExpiry by rememberProfilePreference(SpotifyTokenExpiryKey, 0L)
+    var spotifyUserId by rememberProfilePreference(SpotifyUserIdKey, "")
 
     // This sheet is the Spotify account; the YouTube cookie only gates the rows
     // that talk to YouTube Music directly.

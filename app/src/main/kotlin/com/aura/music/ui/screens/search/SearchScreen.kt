@@ -95,6 +95,7 @@ import com.aura.music.constants.SearchSourceKey
 import com.aura.music.db.entities.SearchHistory
 import com.aura.music.playback.queues.YouTubeQueue
 import com.aura.music.utils.SearchRoutes
+import com.aura.music.utils.activeProfileDataStore
 import com.aura.music.utils.dataStore
 import com.aura.music.utils.rememberEnumPreference
 import com.aura.music.utils.rememberPreference
@@ -143,7 +144,7 @@ fun SearchScreen(
 
     val appContext = LocalContext.current
     val isSpotifySearch by remember {
-        appContext.dataStore
+        appContext.activeProfileDataStore()
             .data
             .map { spotifySearchActive(it) }
             .distinctUntilChanged()

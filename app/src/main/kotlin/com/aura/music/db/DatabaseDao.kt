@@ -156,6 +156,18 @@ interface DatabaseDao {
     @Query("SELECT * FROM song WHERE inLibrary IS NOT NULL ORDER BY totalPlayTime")
     fun songsByPlayTimeAsc(): Flow<List<Song>>
 
+    /**
+     * Every song this profile has actually listened to or liked, regardless of library
+     * membership — the taste pool. Library-only queries miss the vast majority of plays,
+     * since most listening never adds a song to the library.
+     */
+    @Transaction
+    @Query(
+        "SELECT * FROM song WHERE liked OR totalPlayTime > 0 " +
+            "ORDER BY liked DESC, totalPlayTime DESC",
+    )
+    suspend fun tastePoolSongs(): List<Song>
+
 
     fun songs(
         sortType: SongSortType,

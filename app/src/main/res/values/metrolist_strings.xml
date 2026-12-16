@@ -1082,6 +1082,10 @@
     <string name="aura_home_shorts">Featured</string>
     <string name="aura_your_charts">Your Charts</string>
     <string name="aura_country_charts">Country Charts</string>
+    <string name="aura_new_badge">NEW</string>
+    <string name="aura_for_you">For you</string>
+    <string name="aura_reshuffle">Reshuffle</string>
+    <string name="aura_reshuffle_subtitle">Your favourites, shuffled fresh</string>
     <string name="spotify_playlist_name_label">Playlist name</string>
     <string name="spotify_add_to_playlist">Add to Spotify playlist</string>
     <string name="spotify_add_to_playlist_desc">Add this track to one of your Spotify playlists</string>

@@ -51,6 +51,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
@@ -71,6 +72,8 @@ data class AuraPick(
     val image: String?,
     val onClick: () -> Unit,
     val onLongClick: (() -> Unit)? = null,
+    /** When set (a release ≤10 days old), the tile wears the NEW pill top-left. */
+    val isNew: Boolean = false,
 )
 
 /**
@@ -258,6 +261,23 @@ fun AuraPickRow(
                             ),
                         ),
                 )
+                if (pick.isNew) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(16.apx())
+                            .background(AuraMock.Primary, RoundedCornerShape(FullRound)),
+                    ) {
+                        AuraText(
+                            value = stringResource(R.string.aura_new_badge),
+                            px = 14,
+                            weight = FontWeight.Bold,
+                            color = AuraMock.OnPrimary,
+                            trackingEm = 0.05f,
+                            modifier = Modifier.padding(horizontal = 14.apx(), vertical = 6.apx()),
+                        )
+                    }
+                }
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomStart)

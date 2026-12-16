@@ -452,6 +452,8 @@ object Spotify {
                     id = albumId,
                     name = albumData?.str("name") ?: "",
                     images = parseGqlImages(albumData?.obj("coverArt")?.arr("sources")),
+                    releaseDate = albumData?.obj("date")?.str("isoString")
+                        ?: albumData?.str("releaseDate"),
                     uri = albumUri.ifEmpty { null },
                 )
             }
@@ -1561,6 +1563,7 @@ object Spotify {
             albumName = track.album?.name,
             durationMs = track.durationMs,
             imageUrl = track.album?.images?.firstOrNull()?.url,
+            releaseDate = track.album?.releaseDate,
         )
     }
 
@@ -1604,6 +1607,7 @@ object Spotify {
             albumType = data.str("type")?.lowercase(),
             artists = artists,
             imageUrl = imageUrl,
+            releaseDate = data.obj("date")?.str("isoString") ?: data.str("releaseDate"),
         )
     }
 

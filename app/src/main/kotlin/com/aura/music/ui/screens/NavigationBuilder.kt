@@ -128,6 +128,10 @@ fun NavGraphBuilder.navigationBuilder(
         AccountScreen(navController)
     }
 
+    composable("profiles") {
+        ProfilesScreen(navController)
+    }
+
     composable("new_release") {
         NewReleaseScreen(navController)
     }

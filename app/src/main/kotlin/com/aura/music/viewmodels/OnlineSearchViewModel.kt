@@ -27,6 +27,7 @@ import com.aura.music.constants.HideYoutubeShortsKey
 import com.aura.music.utils.SpotifyTokenManager
 import com.aura.music.models.ItemsPage
 import com.aura.music.utils.SearchRoutes
+import com.aura.music.utils.activeProfileDataStore
 import com.aura.music.utils.dataStore
 import com.aura.music.utils.get
 import com.aura.music.utils.reportException
@@ -156,7 +157,7 @@ constructor(
     }
 
     private suspend fun shouldUseSpotifySearch(): Boolean =
-        spotifySearchActive(context.dataStore.data.first())
+        spotifySearchActive(context.activeProfileDataStore().data.first())
 
     private fun initYouTubeSearch() {
         viewModelScope.launch {

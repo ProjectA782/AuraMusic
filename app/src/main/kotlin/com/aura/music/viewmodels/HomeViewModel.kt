@@ -64,6 +64,8 @@ import com.aura.music.models.toSpotifyPlaylist
 import com.aura.music.models.toSpotifyTrack
 import com.aura.music.utils.NetworkConnectivityObserver
 import com.aura.music.utils.SyncUtils
+import com.aura.music.utils.TasteEngine
+import com.aura.music.utils.activeProfileDataStore
 import com.aura.music.utils.dataStore
 import com.aura.music.utils.safeDataStoreEdit
 import com.aura.music.utils.get
@@ -76,6 +78,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -119,6 +122,27 @@ private const val HomeRowBackfillMaxRows = 4
 
 /** A row whose anchor is slow stays short; publishing Home waits for nobody past this. */
 private const val HomeRowBackfillTimeoutMs = 2_500L
+
+/** Cards in the learned-taste "For you" shelf. */
+private const val ForYouShelfMaxItems = 40
+
+/** Top learned artists used as expansion seeds for "For you". */
+private const val ForYouSeedArtists = 4
+
+/** Top tracks taken per seed artist during "For you" expansion. */
+private const val ForYouTopTracksPerArtist = 5
+
+/** How often Home (taste profile, For you shelf, all shelves) refreshes itself. */
+private const val HomeAutoRefreshIntervalMs = 6L * 60L * 60L * 1000L
+
+/** Related artists whose hits fill "For you" behind the seeds' own songs. */
+private const val ForYouRelatedArtistsPerSeed = 3
+
+/** Neighbour hits taken per related artist during "For you" expansion. */
+private const val ForYouNeighbourTracksPerArtist = 3
+
+/** One expansion round-trip must not hold Home publishing past this. */
+private const val ForYouExpandTimeoutMs = 2_500L
 
 internal fun buildSpeedDialItems(
     pinned: List<YTItem>,
@@ -296,6 +320,9 @@ class HomeViewModel @Inject constructor(
     // Spotify home sections: populated when UseSpotifyHomeKey is enabled
     val spotifyHomeSections = MutableStateFlow<List<SpotifyHomeSection>?>(null)
     val newReleaseTracks = MutableStateFlow<Map<String, List<SpotifyTrack>>>(emptyMap())
+
+    /** Latest taste profile learned from this profile's play history; drives Reshuffle. */
+    val tasteProfile = MutableStateFlow<TasteEngine.TasteProfile?>(null)
     val useSpotifyHome: StateFlow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[UseSpotifyHomeKey] ?: true
     }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Lazily, true)
@@ -680,7 +707,7 @@ class HomeViewModel @Inject constructor(
             // the call is a round-trip that cannot succeed on every cold start. The shelf is simply
             // absent then. The New Releases *screen* is unaffected — it has artist and YouTube
             // fallbacks of its own (see NewReleaseViewModel).
-            val hasSpotifySession = context.dataStore.get(SpotifySpDcKey, "").isNotEmpty()
+            val hasSpotifySession = context.activeProfileDataStore().get(SpotifySpDcKey, "").isNotEmpty()
             var anonymousHome: Result<SpotifyHomeFeed>? = null
             val (profileTracks, newReleasesResult, homeResult) = coroutineScope {
                 val topTracksDeferred = async { SpotifyProfileCache.getTopTracks(context, database, limit = 20) }
@@ -714,6 +741,15 @@ class HomeViewModel @Inject constructor(
                 Triple(topTracksDeferred.await(), newReleasesDeferred.await(), homeDeferred.await())
             }
 
+            // Learn this profile's taste from its own play history, then rank the New
+            // Releases albums it already fetched by that taste — newest wins ties, and
+            // the ≤10-day NEW badge is decided at render time from each album's date.
+            val learned = TasteEngine.learn(database.tastePoolSongs())
+            tasteProfile.value = learned
+            Timber.d(
+                "taste: pool=${learned.pool.size} topArtists=${learned.topArtistNames.take(5)}",
+            )
+
             Timber.d("spotifyHome: top tracks from profile cache = ${profileTracks.size}")
             val topTracks = if (hideExplicit) profileTracks.filter { !it.explicit } else profileTracks
             if (topTracks.isNotEmpty()) {
@@ -734,12 +770,28 @@ class HomeViewModel @Inject constructor(
                     val albums = newReleases.albums?.items.orEmpty()
                     newReleaseAlbums = albums
                     if (albums.isNotEmpty()) {
+                        // Rank by taste affinity first, then recency: a favourite artist's
+                        // three-week-old album still outranks a stranger's release from
+                        // yesterday, and the NEW badge (≤10 days) is applied per tile.
+                        val forYou = albums.sortedWith(
+                            compareByDescending<SpotifyAlbum> { album ->
+                                TasteEngine.albumAffinity(learned, album)
+                            }.thenByDescending { album ->
+                                TasteEngine.parseReleaseDate(album.releaseDate)
+                                    ?: LocalDate.MIN
+                            },
+                        )
                         sections.add(SpotifyHomeSection(
                             title = "spotify_new_releases",
                             type = SectionType.ALBUMS,
-                            albums = albums,
+                            albums = forYou,
+                            releaseDates = buildMap {
+                                forYou.forEach { album ->
+                                    album.releaseDate?.let { put(album.id, it) }
+                                }
+                            },
                         ))
-                        Timber.d("spotifyHome: added pinned section 'New Releases' (${albums.size} albums)")
+                        Timber.d("spotifyHome: added pinned section 'New Releases' (${forYou.size} albums, taste-ranked)")
                     } else {
                         Timber.w("spotifyHome: newReleases returned 0 albums — skipping section")
                     }
@@ -839,6 +891,72 @@ class HomeViewModel @Inject constructor(
                     }
                 }
                 backfillAnchorRows(sections, hideExplicit)
+
+                // "For you": the learned-taste shelf. Two sources, best first:
+                //  1. cards already in Spotify's feed that match this profile's artists;
+                //  2. expansion — for each top learned artist, resolve its Spotify id by
+                //     name, then take that artist's related artists and its own top tracks.
+                // Source 2 is what fills the shelf while the local history is still small:
+                // feed overlap alone matched a single card for Default 2. Bounded like the
+                // anchor backfill so publishing Home never waits on a fan-out.
+                val feedMatches = sections
+                    .flatMap { it.items }
+                    .distinctBy { it.uri }
+                    .mapNotNull { item ->
+                        val affinity = when (item) {
+                            is SpotifyHomeFeedItem.Track -> TasteEngine.cardAffinity(
+                                learned,
+                                item.artists.map { it.id },
+                                item.artists.map { it.name },
+                            )
+                            is SpotifyHomeFeedItem.Album -> TasteEngine.cardAffinity(
+                                learned,
+                                item.artists.map { it.id },
+                                item.artists.map { it.name },
+                            )
+                            is SpotifyHomeFeedItem.Playlist -> 0
+                            is SpotifyHomeFeedItem.Artist -> TasteEngine.cardAffinity(
+                                learned,
+                                listOf(item.id),
+                                listOf(item.name),
+                            )
+                        }
+                        if (affinity > 0) item to affinity else null
+                    }
+                    .sortedByDescending { it.second }
+                    .map { it.first }
+
+                val expanded = expandForYou(learned, hideExplicit)
+                    .filter { candidate -> feedMatches.none { it.uri == candidate.uri } }
+
+                val forYouItems = (feedMatches + expanded)
+                    .distinctBy { it.uri }
+                    .take(ForYouShelfMaxItems)
+                if (forYouItems.isNotEmpty()) {
+                    val heroSlot = if (sections.isNotEmpty()) 1 else 0
+                    sections.add(
+                        heroSlot,
+                        SpotifyHomeSection(
+                            title = "aura_for_you",
+                            type = forYouItems.first().sectionType(),
+                            items = forYouItems,
+                            releaseDates = buildMap {
+                                forYouItems.forEach { item ->
+                                    val date = when (item) {
+                                        is SpotifyHomeFeedItem.Track -> item.releaseDate
+                                        is SpotifyHomeFeedItem.Album -> item.releaseDate
+                                        else -> null
+                                    }
+                                    date?.let { put(item.id, it) }
+                                }
+                            },
+                        ),
+                    )
+                    Timber.d(
+                        "spotifyHome: added 'For you' shelf (${forYouItems.size} cards: " +
+                            "${feedMatches.size} feed matches + ${expanded.size} expanded)",
+                    )
+                }
             }.onFailure { e ->
                 Timber.e(e, "spotifyHome: home() FAILED — ${e.javaClass.simpleName}: ${e.message}")
             }
@@ -909,6 +1027,101 @@ class HomeViewModel @Inject constructor(
             "spotifyHome: row backfill took ${System.currentTimeMillis() - startedAt}ms " +
                 "over ${targets.size} row(s)",
         )
+    }
+
+    /**
+     * Expansion cards for the "For you" shelf: songs only. For each of the profile's
+     * top learned artists, resolve its Spotify id by name (exact-name match — a near
+     * miss is a different artist), then take that artist's own top tracks first; the
+     * related artists' top tracks fill what is left. Bounded and timed out like the
+     * anchor backfill; a slow seed is skipped. No artist tiles ever enter this shelf.
+     */
+    private suspend fun expandForYou(
+        learned: TasteEngine.TasteProfile,
+        hideExplicit: Boolean,
+    ): List<SpotifyHomeFeedItem> {
+        val names = learned.topArtistNames.take(ForYouSeedArtists)
+        if (names.isEmpty()) return emptyList()
+
+        val startedAt = System.currentTimeMillis()
+        val seeds = coroutineScope {
+            names.map { name ->
+                async(Dispatchers.IO) {
+                    name to withTimeoutOrNull(ForYouExpandTimeoutMs) {
+                        Spotify.search(name, types = listOf("artist"), limit = 5)
+                            .getOrNull()?.artists?.items
+                            ?.firstOrNull { it.name.equals(name, ignoreCase = true) }
+                            ?.id
+                    }
+                }
+            }.map { deferred -> deferred.await() }
+        }.mapNotNull { (name, id) -> id?.let { name.lowercase() to it } }.toMap()
+
+        // Publish back so Reshuffle and later loads can reuse the resolution.
+        val resolved = TasteEngine.withSpotifySeeds(tasteProfile.value ?: learned, seeds)
+        tasteProfile.value = resolved
+
+        val seedIds = TasteEngine.seedArtistIds(resolved)
+        if (seedIds.isEmpty()) {
+            Timber.d("spotifyHome: For you expansion — no Spotify ids resolved for ${names.size} top artists")
+            return emptyList()
+        }
+
+        // Songs only, seeds first: each top artist's own hits lead the shelf; the
+        // related artists' hits fill whatever room is left. Artist tiles never enter —
+        // a "For you" row of faces reads as a directory, not a recommendation to listen.
+        val perSeed = coroutineScope {
+            seedIds.map { artistId ->
+                async(Dispatchers.IO) {
+                    val topTracks = withTimeoutOrNull(ForYouExpandTimeoutMs) {
+                        Spotify.artistTopTracks(artistId).getOrNull()?.tracks
+                    }.orEmpty()
+                    val related = withTimeoutOrNull(ForYouExpandTimeoutMs) {
+                        Spotify.artistRelatedArtists(artistId).getOrNull()
+                    }.orEmpty()
+                    val own = topTracks.homeFamilyTracks(ForYouTopTracksPerArtist, hideExplicit)
+                        .map { it.toHomeFeedCard() }
+                    val neighbours = coroutineScope {
+                        related.take(ForYouRelatedArtistsPerSeed).map { artist ->
+                            async(Dispatchers.IO) {
+                                withTimeoutOrNull(ForYouExpandTimeoutMs) {
+                                    Spotify.artistTopTracks(artist.id).getOrNull()?.tracks
+                                }.orEmpty()
+                                    .homeFamilyTracks(ForYouNeighbourTracksPerArtist, hideExplicit)
+                                    .map { it.toHomeFeedCard() }
+                            }
+                        }.flatMap { deferred -> deferred.await() }
+                    }
+                    own to neighbours
+                }
+            }.map { deferred -> deferred.await() }
+        }
+        val seedSongs = perSeed.flatMap { it.first }
+        val neighbourSongs = perSeed.flatMap { it.second }
+
+        // The seeds themselves are the listener's own artists — already covered by the
+        // feed matches and Reshuffle; expansion adds their hits and their neighbours' hits.
+        val ownSongs = seedSongs
+            .filter { item ->
+                item is SpotifyHomeFeedItem.Track && item.artists.any { artist ->
+                    TasteEngine.isSeedArtist(resolved, artist.id) ||
+                        TasteEngine.isTopArtist(resolved, artist.name)
+                }
+            }
+            .distinctBy { it.uri }
+        val neighbourTrackCards = neighbourSongs
+            .filter { item ->
+                item is SpotifyHomeFeedItem.Track && item.artists.none { artist ->
+                    TasteEngine.isSeedArtist(resolved, artist.id)
+                }
+            }
+            .distinctBy { it.uri }
+        val cards = (ownSongs + neighbourTrackCards).take(ForYouShelfMaxItems)
+        Timber.d(
+            "spotifyHome: For you expansion took ${System.currentTimeMillis() - startedAt}ms " +
+                "seeds=${seedIds.size} cards=${cards.size}",
+        )
+        return cards
     }
 
     /** The cards that genuinely belong under one anchor's own name, in that anchor's own family. */
@@ -1022,6 +1235,10 @@ class HomeViewModel @Inject constructor(
             albums = albums.map { it.toSpotifyAlbum() },
             artists = artists.map { it.toSpotifyArtist() },
             items = feedSection.items,
+            releaseDates = buildMap {
+                tracks.forEach { track -> track.releaseDate?.let { put(track.id, it) } }
+                albums.forEach { album -> album.releaseDate?.let { put(album.id, it) } }
+            },
         )
     }
 
@@ -1199,6 +1416,17 @@ class HomeViewModel @Inject constructor(
             }
         }
 
+        // Six-hour self-refresh: taste learning, the For You shelf, and every other
+        // shelf recompute while the app stays running, without waiting for a cold
+        // start or a manual reload press. refresh() already guards against overlap.
+        viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                delay(HomeAutoRefreshIntervalMs)
+                Timber.d("spotifyHome: 6h auto-refresh tick")
+                refresh()
+            }
+        }
+
         // Listen for cookie changes and reload account data
         viewModelScope.launch(Dispatchers.IO) {
             context.dataStore.data
@@ -1235,7 +1463,7 @@ class HomeViewModel @Inject constructor(
         // startup and update the cached SpeedDialItem when the thumbnail URL changed.
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val token = context.dataStore.get(SpotifyAccessTokenKey, "")
+                val token = context.activeProfileDataStore().get(SpotifyAccessTokenKey, "")
                 if (token.isEmpty()) return@launch
                 val pinned = database.speedDialDao.getAll().first()
                 pinned.asSequence()

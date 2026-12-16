@@ -87,6 +87,7 @@ private val RailEasing = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 private const val StatsRoute = "stats"
 private const val HistoryRoute = "history"
 private const val ProfileRoute = "account"
+private const val ProfilesRoute = "profiles"
 private const val SettingsRoute = "settings"
 private const val HomeLongHoldMillis = 15_000L
 
@@ -116,6 +117,7 @@ private val AuraRailItems = listOf(
     // screen still has to stay reachable, so it joins the analytics group in the rail's own style.
     AuraRailItem(HistoryRoute, R.drawable.aura_ic_history, R.string.history, "History", group = 1),
     AuraRailItem(ProfileRoute, R.drawable.aura_ic_user, R.string.account, "Profile", group = 2),
+    AuraRailItem(ProfilesRoute, R.drawable.aura_ic_users, R.string.profiles, "Profiles", group = 2),
     AuraRailItem(SettingsRoute, R.drawable.aura_ic_settings, R.string.settings, "Settings", group = 2),
 )
 

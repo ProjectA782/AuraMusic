@@ -51,6 +51,8 @@ sealed class SpotifyHomeFeedItem {
         val albumType: String?,
         val artists: List<SpotifySimpleArtist>,
         override val imageUrl: String?,
+        /** Album release date (ISO string) when the payload carried one — feeds the NEW badge. */
+        val releaseDate: String? = null,
         override val sourceTitle: String? = null,
     ) : SpotifyHomeFeedItem()
 
@@ -76,6 +78,8 @@ sealed class SpotifyHomeFeedItem {
         val albumName: String? = null,
         val durationMs: Int = 0,
         override val imageUrl: String?,
+        /** Album release date (ISO string) when the payload carried one — feeds the NEW badge. */
+        val releaseDate: String? = null,
         override val sourceTitle: String? = null,
     ) : SpotifyHomeFeedItem()
 }

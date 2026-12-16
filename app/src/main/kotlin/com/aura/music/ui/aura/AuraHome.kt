@@ -72,9 +72,13 @@ import com.aura.music.models.toSpotifyAlbum
 import com.aura.music.models.toSpotifyArtist
 import com.aura.music.models.toSpotifyPlaylist
 import com.aura.music.models.toSpotifyTrack
+import com.aura.music.extensions.toMediaItem
+import com.aura.music.models.toMediaMetadata
 import com.aura.music.playback.SpotifyYouTubeMapper
+import com.aura.music.playback.queues.ListQueue
 import com.aura.music.playback.queues.SpotifyPlaylistQueue
 import com.aura.music.playback.queues.SpotifyQueue
+import com.aura.music.utils.TasteEngine
 import com.aura.music.ui.component.LocalMenuState
 import com.aura.music.ui.component.resolveSpotifySectionTitle
 import com.aura.music.ui.menu.SpotifyPlaylistMenu
@@ -84,6 +88,7 @@ import com.aura.music.ui.theme.rememberTvRowNav
 import com.aura.music.constants.SpotifyAccessTokenKey
 import com.aura.music.constants.SpotifySpDcKey
 import com.aura.music.utils.rememberPreference
+import com.aura.music.utils.rememberProfilePreference
 import com.aura.music.utils.toAlbumItem
 import com.aura.music.utils.toArtistItem
 import com.aura.music.utils.toPlaylistItem
@@ -125,14 +130,15 @@ fun AuraHome(
     val isListenTogetherGuest = listenTogetherManager?.let { it.isInRoom && !it.isHost } ?: false
 
     val spotifyHomeSections by viewModel.spotifyHomeSections.collectAsStateWithLifecycle()
+    val tasteProfile by viewModel.tasteProfile.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
     val spotifyMapper = remember { SpotifyYouTubeMapper(database) }
     val scope = rememberCoroutineScope()
     val menuState = LocalMenuState.current
 
-    val spotifyAccessToken by rememberPreference(SpotifyAccessTokenKey, "")
-    val spotifySpDc by rememberPreference(SpotifySpDcKey, "")
+    val spotifyAccessToken by rememberProfilePreference(SpotifyAccessTokenKey, "")
+    val spotifySpDc by rememberProfilePreference(SpotifySpDcKey, "")
     val isSpotifyLoggedIn = spotifyAccessToken.isNotEmpty() && spotifySpDc.isNotEmpty()
 
     // A shelf tile is the only place a TV user can reach a track menu from the feed, and the
@@ -258,6 +264,22 @@ fun AuraHome(
         )
     }
 
+    // Reshuffle: a fresh 60 from this profile's favourites + most-played, taste-weighted
+    // so the draw differs on every press while sticking to what this profile loves.
+    val playReshuffle: () -> Unit = {
+        val profile = tasteProfile
+        val picks = profile?.let { TasteEngine.reshuffle(it) }.orEmpty()
+            .filter { !it.song.isEpisode && !it.song.isVideo }
+        if (picks.isNotEmpty()) {
+            playerConnection.playQueue(
+                ListQueue(
+                    title = "Reshuffle",
+                    items = picks.map { it.toMediaMetadata().toMediaItem() },
+                ),
+            )
+        }
+    }
+
     val openArtist: (SpotifyArtist) -> Unit = { artist ->
         scope.launch(Dispatchers.IO) {
             val ytResult = YouTube.search(
@@ -308,28 +330,35 @@ fun AuraHome(
                     color = Color.White,
                 )
                 // The reference has no pull-to-refresh and a TV remote cannot perform one, so the
-                // reload lives here as a focusable control.
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .auraFocused()
-                        .size(72.apx())
-                        .clip(CircleShape)
-                        .clickable { viewModel.refresh() },
+                // reload lives here as a focusable control. The profile chip sits immediately
+                // after it: avatar + name, opening the switcher.
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.apx()),
                 ) {
-                    if (isRefreshing) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(36.apx()),
-                            strokeWidth = 3.apx(),
-                            color = AuraMock.Primary,
-                        )
-                    } else {
-                        Icon(
-                            painter = painterResource(R.drawable.aura_ic_refresh_cw),
-                            contentDescription = null,
-                            tint = AuraMock.Muted,
-                            modifier = Modifier.size(36.apx()),
-                        )
+                    AuraHomeProfileChip(onClick = { navController.navigate("profiles") })
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .auraFocused()
+                            .size(72.apx())
+                            .clip(CircleShape)
+                            .clickable { viewModel.refresh() },
+                    ) {
+                        if (isRefreshing) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(36.apx()),
+                                strokeWidth = 3.apx(),
+                                color = AuraMock.Primary,
+                            )
+                        } else {
+                            Icon(
+                                painter = painterResource(R.drawable.aura_ic_refresh_cw),
+                                contentDescription = null,
+                                tint = AuraMock.Muted,
+                                modifier = Modifier.size(36.apx()),
+                            )
+                        }
                     }
                 }
             }
@@ -463,6 +492,38 @@ fun AuraHome(
                     }
                 }
             } else {
+                if (section.title == "spotify_new_releases" &&
+                    tasteProfile != null &&
+                    tasteProfile?.pool?.isNotEmpty() == true
+                ) {
+                    item(key = "aura_reshuffle_title") {
+                        AuraText(
+                            value = stringResource(R.string.aura_reshuffle),
+                            px = 30,
+                            weight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier.padding(top = 48.apx(), bottom = 32.apx()),
+                        )
+                    }
+                    item(key = "aura_reshuffle_row") {
+                        AuraPickRow(
+                            picks = listOf(
+                                AuraPick(
+                                    id = "aura_reshuffle",
+                                    title = stringResource(R.string.aura_reshuffle),
+                                    subtitle = stringResource(R.string.aura_reshuffle_subtitle),
+                                    image = tasteProfile?.pool?.firstOrNull()?.thumbnailUrl,
+                                    onClick = playReshuffle,
+                                ),
+                            ),
+                            rowNav = tvRowNav,
+                            rowIndex = index,
+                            rowCount = sections.size + 1,
+                            itemKey = "aura_reshuffle_row",
+                        )
+                    }
+                }
+
                 item(key = "aura_section_title_$index") {
                     AuraText(
                         value = resolveSpotifySectionTitle(section),
@@ -474,6 +535,17 @@ fun AuraHome(
                 }
 
                 item(key = "aura_section_content_$index") {
+                    // Reshuffle sits immediately before New Releases: one press plays a
+                    // brand-new 60 drawn from this profile's taste pool. Only shown once
+                    // the profile has anything to draw from. Every row below it shifts by
+                    // one in the D-pad chain so navigation stays in sync with the screen.
+                    val reshuffleRowIndex = sections.indexOfFirst { it.title == "spotify_new_releases" }
+                        .takeIf { it >= 0 }
+                    val shiftedIndex = if (reshuffleRowIndex != null && index >= reshuffleRowIndex) {
+                        index + 1
+                    } else {
+                        index
+                    }
                     AuraPickRow(
                         picks = section.toAuraPicks(
                             onMenu = openMenu,
@@ -493,8 +565,8 @@ fun AuraHome(
                             onArtistOpen = openArtist,
                         ),
                         rowNav = tvRowNav,
-                        rowIndex = index,
-                        rowCount = sections.size,
+                        rowIndex = shiftedIndex,
+                        rowCount = sections.size + if (reshuffleRowIndex != null) 1 else 0,
                         itemKey = "aura_section_content_$index",
                     )
                 }
@@ -577,6 +649,7 @@ private fun SpotifyHomeSection.toAuraPicks(
                     subtitle = item.sourceTitle ?: album.artists.joinToString(", ") { it.name },
                     image = item.imageUrl,
                     onClick = { onAlbumOpen(album) },
+                    isNew = TasteEngine.isNewRelease(item.releaseDate),
                 )
             }
 
@@ -603,6 +676,7 @@ private fun SpotifyHomeSection.toAuraPicks(
                     image = item.imageUrl,
                     onClick = { onTrackPlay(track) },
                     onLongClick = { onMenu(track) },
+                    isNew = TasteEngine.isNewRelease(item.releaseDate),
                 )
             }
         }
@@ -626,6 +700,7 @@ private fun SpotifyHomeSection.toAuraPicks(
                 subtitle = album.artists.joinToString(", ") { it.name },
                 image = album.toAlbumItem().thumbnail,
                 onClick = { onAlbumOpen(album) },
+                isNew = TasteEngine.isNewRelease(releaseDates[album.id] ?: album.releaseDate),
             )
         }
         SectionType.ARTISTS -> artists.map { artist ->
@@ -759,6 +834,7 @@ private fun SpotifyHomeSection.toAuraHeroLeads(onMenu: (Any) -> Unit): List<Aura
                     subtitle = album.artists.joinToString(", ") { a -> a.name },
                     image = album.toAlbumItem().thumbnail,
                     onClick = noAction,
+                    isNew = TasteEngine.isNewRelease(releaseDates[album.id] ?: album.releaseDate),
                 ),
                 entity = album,
             )
@@ -790,6 +866,132 @@ private fun SpotifyHomeSection.toAuraHeroLeads(onMenu: (Any) -> Unit): List<Aura
                     onClick = noAction,
                 ),
                 entity = artist,
+            )
+        }
+    }
+}
+
+/** The active profile's avatar + name, opening a dropdown switcher. Sits right of refresh. */
+@Composable
+private fun AuraHomeProfileChip(onClick: () -> Unit) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val profileStore = androidx.compose.runtime.remember(context) {
+        dagger.hilt.android.EntryPointAccessors.fromApplication(
+            context.applicationContext,
+            com.aura.music.di.ProfileStoreEntryPoint::class.java,
+        ).profileStore()
+    }
+    val activeProfileId by profileStore.activeProfileId.collectAsStateWithLifecycle()
+    var profiles by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf<List<com.aura.music.utils.Profile>>(emptyList()) }
+    var expanded by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(activeProfileId, expanded) {
+        profiles = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            profileStore.profiles()
+        }
+    }
+    val activeProfile = profiles.firstOrNull { it.id == activeProfileId }
+
+    Box {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.apx()),
+            modifier = Modifier
+                .auraFocused()
+                .clip(CircleShape)
+                .background(AuraMock.Panel)
+                .clickable { expanded = true }
+                .padding(end = 24.apx()),
+        ) {
+            ProfileAvatar(avatarId = activeProfile?.avatarId, size = 72.apx())
+            AuraText(
+                value = activeProfile?.displayName ?: stringResource(R.string.profiles),
+                px = 26,
+                weight = FontWeight.Medium,
+                maxLines = 1,
+            )
+            Icon(
+                painter = painterResource(R.drawable.aura_ic_arrow_right),
+                contentDescription = null,
+                tint = AuraMock.Muted,
+                modifier = Modifier.size(24.apx()),
+            )
+        }
+
+        androidx.compose.material3.DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            containerColor = AuraMock.Panel,
+        ) {
+            profiles.forEach { profile ->
+                val isActive = profile.id == activeProfileId
+                androidx.compose.material3.DropdownMenuItem(
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.apx()),
+                        ) {
+                            ProfileAvatar(avatarId = profile.avatarId, size = 48.apx())
+                            AuraText(
+                                value = profile.displayName,
+                                px = 26,
+                                weight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                                maxLines = 1,
+                            )
+                            if (isActive) {
+                                Icon(
+                                    painter = painterResource(R.drawable.aura_ic_check),
+                                    contentDescription = null,
+                                    tint = AuraMock.Primary,
+                                    modifier = Modifier.size(28.apx()),
+                                )
+                            }
+                        }
+                    },
+                    onClick = {
+                        expanded = false
+                        if (!isActive) {
+                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                profileStore.switchProfile(profile.id)
+                                com.aura.music.utils.SpotifyTokenManager.reinit(profileStore.activeDataStore())
+                                com.aura.music.utils.SpotifyTokenManager.ensureAuthenticated()
+                            }
+                        }
+                    },
+                )
+            }
+            androidx.compose.material3.DropdownMenuItem(
+                text = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.apx()),
+                    ) {
+                        ProfileAvatar(avatarId = null, size = 48.apx())
+                        AuraText(
+                            value = stringResource(R.string.profile_create),
+                            px = 26,
+                            maxLines = 1,
+                        )
+                    }
+                },
+                onClick = {
+                    expanded = false
+                    onClick()
+                },
+            )
+            androidx.compose.material3.DropdownMenuItem(
+                text = {
+                    AuraText(
+                        value = stringResource(R.string.profiles),
+                        px = 26,
+                        color = AuraMock.Muted,
+                        maxLines = 1,
+                    )
+                },
+                onClick = {
+                    expanded = false
+                    onClick()
+                },
             )
         }
     }

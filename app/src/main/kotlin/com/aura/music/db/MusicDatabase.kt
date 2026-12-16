@@ -57,7 +57,7 @@ import java.util.Date
 import java.util.Locale
 
 class MusicDatabase(
-    private val delegate: InternalDatabase,
+    val delegate: InternalDatabase,
 ) : DatabaseDao by delegate.dao {
     val speedDialDao: SpeedDialDao
         get() = delegate.speedDialDao
@@ -244,8 +244,8 @@ abstract class InternalDatabase : RoomDatabase() {
             return builder.build()
         }
 
-        fun newInstance(context: Context): MusicDatabase =
-            MusicDatabase(delegate = build(context))
+        fun newInstance(context: Context, dbName: String = DB_NAME): MusicDatabase =
+            MusicDatabase(delegate = build(context, dbName))
 
         fun newInternalDatabaseInstance(context: Context, dbName: String = DB_NAME): InternalDatabase =
             build(context, dbName)

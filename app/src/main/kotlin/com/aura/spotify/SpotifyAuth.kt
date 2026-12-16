@@ -1,6 +1,7 @@
 package com.aura.spotify
 
 import com.aura.spotify.models.SpotifyInternalToken
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
@@ -71,6 +72,10 @@ object SpotifyAuth {
         }
 
         token
+    }.also { result ->
+        // runCatching swallows CancellationException into a failure; rethrow it so a dying caller
+        // (e.g. a forgotten Compose scope) is never misreported as a failed token refresh.
+        result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
     }
 
     /**
@@ -84,6 +89,8 @@ object SpotifyAuth {
             throw Spotify.SpotifyException(500, "Anonymous token response had no access token")
         }
         token
+    }.also { result ->
+        result.exceptionOrNull()?.let { if (it is CancellationException) throw it }
     }
 
     private suspend fun requestToken(cookieHeader: String?): SpotifyInternalToken {

@@ -48,6 +48,7 @@ import com.aura.music.utils.CrashReporter
 import com.aura.music.utils.InnerTubeXPlayer
 import com.aura.music.utils.SpotifyHashSync
 import com.aura.music.utils.SpotifyTokenManager
+import com.aura.music.utils.ProfileStore
 import com.aura.music.utils.dataStore
 import com.aura.music.utils.installPreferencesSnapshotCollector
 import com.aura.music.utils.safeDataStoreEdit
@@ -88,6 +89,9 @@ class App :
 
     @Inject
     lateinit var downloadUtil: Lazy<DownloadUtil>
+
+    @Inject
+    lateinit var profileStore: ProfileStore
 
     override fun onCreate() {
         super.onCreate()
@@ -243,7 +247,8 @@ class App :
         }
 
         // Initialize centralized token manager and restore/refresh Spotify token
-        SpotifyTokenManager.init(dataStore)
+        profileStore.init()
+        SpotifyTokenManager.init(profileStore.activeDataStore())
         applicationScope.launch(Dispatchers.IO) {
             SpotifyTokenManager.ensureAuthenticated()
         }
