@@ -300,6 +300,15 @@ fun AuraHome(
     val tvRowNav = rememberTvRowNav(listState)
     val pagePad = auraPagePadding()
     val sections = spotifyHomeSections.orEmpty()
+    // Reshuffle inserts one row directly before New Releases, but only when this profile has a
+    // taste pool to draw from. The rendered rows and the D-pad chain must agree on that slot
+    // exactly: shifting the rows below while the Reshuffle row itself is absent leaves a hole
+    // (a row index with no tiles) that swallows every press aimed at it, which is why UP out of
+    // New Releases dead-stopped on a profile with no play history.
+    val reshuffleRowIndex = sections
+        .indexOfFirst { it.title == "spotify_new_releases" }
+        .takeIf { it >= 0 && tasteProfile?.pool?.isNotEmpty() == true }
+    val totalRowCount = sections.size + if (reshuffleRowIndex != null) 1 else 0
     val tvShell = LocalAuraTvShell.current
     // Which of the hero's recommended cards is showing. Saved so a scroll away and back, or a
     // navigation round-trip, does not restart the shelf at card one.
@@ -426,7 +435,7 @@ fun AuraHome(
                                 tvRowNav.row(
                                     index = 0,
                                     itemKey = "aura_hero",
-                                    rowCount = sections.size,
+                                    rowCount = totalRowCount,
                                 ),
                             )
                             // The hero is one card of a ten-card shelf, so the sideways press that
@@ -492,10 +501,7 @@ fun AuraHome(
                     }
                 }
             } else {
-                if (section.title == "spotify_new_releases" &&
-                    tasteProfile != null &&
-                    tasteProfile?.pool?.isNotEmpty() == true
-                ) {
+                if (index == reshuffleRowIndex) {
                     item(key = "aura_reshuffle_title") {
                         AuraText(
                             value = stringResource(R.string.aura_reshuffle),
@@ -518,7 +524,7 @@ fun AuraHome(
                             ),
                             rowNav = tvRowNav,
                             rowIndex = index,
-                            rowCount = sections.size + 1,
+                            rowCount = totalRowCount,
                             itemKey = "aura_reshuffle_row",
                         )
                     }
@@ -535,12 +541,9 @@ fun AuraHome(
                 }
 
                 item(key = "aura_section_content_$index") {
-                    // Reshuffle sits immediately before New Releases: one press plays a
-                    // brand-new 60 drawn from this profile's taste pool. Only shown once
-                    // the profile has anything to draw from. Every row below it shifts by
-                    // one in the D-pad chain so navigation stays in sync with the screen.
-                    val reshuffleRowIndex = sections.indexOfFirst { it.title == "spotify_new_releases" }
-                        .takeIf { it >= 0 }
+                    // Rows at and below the Reshuffle slot sit one step later in the chain; the
+                    // slot itself only exists when [reshuffleRowIndex] is non-null, so screen and
+                    // chain can never disagree about which row lives where.
                     val shiftedIndex = if (reshuffleRowIndex != null && index >= reshuffleRowIndex) {
                         index + 1
                     } else {
@@ -566,7 +569,7 @@ fun AuraHome(
                         ),
                         rowNav = tvRowNav,
                         rowIndex = shiftedIndex,
-                        rowCount = sections.size + if (reshuffleRowIndex != null) 1 else 0,
+                        rowCount = totalRowCount,
                         itemKey = "aura_section_content_$index",
                     )
                 }

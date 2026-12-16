@@ -15,7 +15,15 @@ import android.content.Context
 import android.webkit.CookieManager
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
+import com.aura.music.constants.SpotifyAccessTokenKey
+import com.aura.music.constants.SpotifyAnonymousHomeKey
+import com.aura.music.constants.SpotifySpDcKey
+import com.aura.music.constants.SpotifySpKeyKey
+import com.aura.music.constants.SpotifyTokenExpiryKey
+import com.aura.music.constants.SpotifyUserIdKey
+import com.aura.music.constants.SpotifyUsernameKey
 import com.aura.music.db.InternalDatabase
 import com.aura.music.db.MusicDatabase
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -109,11 +117,58 @@ class ProfileStore @Inject constructor(
      * databases still use the legacy database until the profile data-access migration is switched on.
      */
     suspend fun init() {
-        val storedId = context.dataStore.data.first()[ActiveProfileIdKey]
-        val id = storedId ?: DefaultProfileId
+        val global = context.dataStore.data.first()
+        val id = global[ActiveProfileIdKey] ?: DefaultProfileId
         ensureProfileDir(id)
+        if (id == DefaultProfileId) adoptLegacySpotifySession(id, global)
         _activeProfileId.value = id
         Timber.d("ProfileStore: active profile = $id")
+    }
+
+    /**
+     * 1.0.8 kept the Spotify session in the global settings store; 1.0.9 moved it into the
+     * default profile's store. Without this adoption an upgrade lands on an empty profile store
+     * and the listener appears logged out even though the cookies are still on disk.
+     *
+     * Runs for the default profile only — it is the one profile that existed before profiles did,
+     * so a newer profile must never inherit the old account. Once the session is in the profile
+     * store the legacy keys are purged, so a later logout (which clears the profile keys) can
+     * never resurrect the old session through this path.
+     */
+    private suspend fun adoptLegacySpotifySession(profileId: String, legacy: Preferences) {
+        fun hasSession(prefs: Preferences): Boolean =
+            !prefs[SpotifySpDcKey].isNullOrBlank() || !prefs[SpotifyAccessTokenKey].isNullOrBlank()
+
+        if (!hasSession(legacy)) return
+        val profileStore = dataStoreFor(profileId)
+        val copied = runCatching {
+            if (!hasSession(profileStore.data.first())) {
+                profileStore.edit { prefs ->
+                    legacy[SpotifyAccessTokenKey]?.let { prefs[SpotifyAccessTokenKey] = it }
+                    legacy[SpotifyTokenExpiryKey]?.let { prefs[SpotifyTokenExpiryKey] = it }
+                    legacy[SpotifySpDcKey]?.let { prefs[SpotifySpDcKey] = it }
+                    legacy[SpotifySpKeyKey]?.let { prefs[SpotifySpKeyKey] = it }
+                    legacy[SpotifyUsernameKey]?.let { prefs[SpotifyUsernameKey] = it }
+                    legacy[SpotifyUserIdKey]?.let { prefs[SpotifyUserIdKey] = it }
+                    legacy[SpotifyAnonymousHomeKey]?.let { prefs[SpotifyAnonymousHomeKey] = it }
+                }
+                Timber.d("ProfileStore: adopted legacy Spotify session into profile $profileId")
+            }
+            true
+        }.getOrElse { throwable ->
+            Timber.w(throwable, "ProfileStore: legacy Spotify adopt failed — keeping legacy keys")
+            false
+        }
+        if (!copied) return
+        context.safeDataStoreEdit { settings ->
+            settings.remove(SpotifyAccessTokenKey)
+            settings.remove(SpotifyTokenExpiryKey)
+            settings.remove(SpotifySpDcKey)
+            settings.remove(SpotifySpKeyKey)
+            settings.remove(SpotifyUsernameKey)
+            settings.remove(SpotifyUserIdKey)
+            settings.remove(SpotifyAnonymousHomeKey)
+        }
     }
 
     /** Switch the active profile and persist that choice in the global settings DataStore. */
@@ -218,7 +273,16 @@ class ProfileStore @Inject constructor(
     fun databaseFor(id: String): MusicDatabase {
         ensureProfileDir(id)
         return databases.getOrPut(id) {
-            InternalDatabase.newInstance(context, "profile_${id}_${InternalDatabase.DB_NAME}")
+            // The default profile IS the pre-profiles app: 1.0.8 kept every library song, like,
+            // playlist entry and play in the legacy song.db. Opening that same file here carries
+            // all of it across the upgrade with no copy, and it is also the taste pool For you
+            // and Reshuffle draw from on the upgraded install. Newer profiles get their own files.
+            val dbName = if (id == DefaultProfileId) {
+                InternalDatabase.DB_NAME
+            } else {
+                "profile_${id}_${InternalDatabase.DB_NAME}"
+            }
+            InternalDatabase.newInstance(context, dbName)
         }
     }
 

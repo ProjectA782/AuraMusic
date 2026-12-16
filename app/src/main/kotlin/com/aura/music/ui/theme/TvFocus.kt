@@ -489,19 +489,37 @@ class TvRowNav internal constructor(private val feed: TvFeed) {
      * Hand back the presses that arrived while this move was running. The TV repeats a held key every
      * few tens of ms and a row below the fold still costs ~100ms to bring in, so a measured burst of
      * six swallowed two: the handler took the key, nothing moved, and the step was never retried.
-     * The net is spent as one move to where those presses were heading.
+     *
+     * One queued press is spent per completed move, never the whole net at once. Spending the net in
+     * a single aim turned a burst held during a slow travel into one multi-row jump: the selector sat
+     * still for the length of the travel, then threw itself several rows away from where the presses
+     * had left it. Each spend here either lands synchronously (and the loop drains the next press) or
+     * starts a move, whose finally re-enters this with the rest of the queue.
      */
     private fun spendQueuedSteps(
         landed: Int,
         rowCount: Int,
         token: Int,
     ) {
-        val steps = pendingSteps
-        if (steps == 0 || token != moveToken) return
-        pendingSteps = 0
-        val next = (landed + steps).coerceIn(0, rowCount - 1)
-        if (next != landed) {
-            aim(index = landed, target = next, rowCount = rowCount)
+        if (token != moveToken || pendingSteps == 0) return
+        var current = landed
+        repeat(rowCount) {
+            val steps = pendingSteps
+            if (steps == 0) return
+            val step = if (steps > 0) 1 else -1
+            val next = (current + step).coerceIn(0, rowCount - 1)
+            if (next == current) {
+                pendingSteps = 0
+                return
+            }
+            pendingSteps = steps - step
+            if (!aim(index = current, target = next, rowCount = rowCount)) {
+                // Nothing left to aim at; the rest of the queue could never move again.
+                pendingSteps = 0
+                return
+            }
+            if (busy) return // The move in flight spends the next press when it lands.
+            current = next
         }
     }
 
