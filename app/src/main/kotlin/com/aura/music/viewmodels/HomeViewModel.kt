@@ -76,6 +76,8 @@ import com.aura.spotify.SpotifyAuth
 import com.aura.spotify.SpotifyChartRows
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.android.EntryPointAccessors
+import com.aura.music.di.ProfileStoreEntryPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -323,6 +325,9 @@ class HomeViewModel @Inject constructor(
 
     /** Latest taste profile learned from this profile's play history; drives Reshuffle. */
     val tasteProfile = MutableStateFlow<TasteEngine.TasteProfile?>(null)
+
+    /** The profile Home is currently built for, mirrored so the screen can reload on a switch. */
+    val activeProfileId = MutableStateFlow<String?>(null)
     val useSpotifyHome: StateFlow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[UseSpotifyHomeKey] ?: true
     }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Lazily, true)
@@ -693,7 +698,17 @@ class HomeViewModel @Inject constructor(
     }
 
     private suspend fun loadSpotifyHomeSections(hideExplicit: Boolean) {
-        Timber.d("spotifyHome: loadSpotifyHomeSections() START (hideExplicit=$hideExplicit)")
+        // [database] is injected once, at construction — the profile that was active then.
+        // After a switch, Home kept reading that profile's library (same taste pool, same
+        // For you, same Reshuffle) until the process restarted. Every load resolves the
+        // profile that is active for *this* load, here.
+        val profileStore = EntryPointAccessors
+            .fromApplication(context.applicationContext, ProfileStoreEntryPoint::class.java)
+            .profileStore()
+        activeProfileId.value = profileStore.activeProfileId.value
+        val profileDb = profileStore.activeDatabase()
+        tasteProfile.value = null
+        Timber.d("spotifyHome: loadSpotifyHomeSections() START (hideExplicit=$hideExplicit, profile=${activeProfileId.value})")
         val sections = mutableListOf<SpotifyHomeSection>()
         var newReleaseAlbums = emptyList<SpotifyAlbum>()
 
@@ -710,7 +725,7 @@ class HomeViewModel @Inject constructor(
             val hasSpotifySession = context.activeProfileDataStore().get(SpotifySpDcKey, "").isNotEmpty()
             var anonymousHome: Result<SpotifyHomeFeed>? = null
             val (profileTracks, newReleasesResult, homeResult) = coroutineScope {
-                val topTracksDeferred = async { SpotifyProfileCache.getTopTracks(context, database, limit = 20) }
+                val topTracksDeferred = async { SpotifyProfileCache.getTopTracks(context, profileDb, limit = 20) }
                 val newReleasesDeferred = async {
                     if (hasSpotifySession) Spotify.newReleases(limit = 20) else null
                 }
@@ -744,7 +759,7 @@ class HomeViewModel @Inject constructor(
             // Learn this profile's taste from its own play history, then rank the New
             // Releases albums it already fetched by that taste — newest wins ties, and
             // the ≤10-day NEW badge is decided at render time from each album's date.
-            val learned = TasteEngine.learn(database.tastePoolSongs())
+            val learned = TasteEngine.learn(profileDb.tastePoolSongs())
             tasteProfile.value = learned
             Timber.d(
                 "taste: pool=${learned.pool.size} topArtists=${learned.topArtistNames.take(5)}",
@@ -893,35 +908,27 @@ class HomeViewModel @Inject constructor(
                 backfillAnchorRows(sections, hideExplicit)
 
                 // "For you": the learned-taste shelf. Two sources, best first:
-                //  1. cards already in Spotify's feed that match this profile's artists;
+                //  1. song cards already in Spotify's feed that match this profile's artists;
                 //  2. expansion — for each top learned artist, resolve its Spotify id by
-                //     name, then take that artist's related artists and its own top tracks.
+                //     name, then take that artist's own top tracks and its neighbours' hits.
                 // Source 2 is what fills the shelf while the local history is still small:
                 // feed overlap alone matched a single card for Default 2. Bounded like the
                 // anchor backfill so publishing Home never waits on a fan-out.
+                //
+                // Songs only, from BOTH sources: Spotify's own "Popular artists" and "More
+                // like …" shelves contribute artist cards that match by name, and admitting
+                // them here put artist faces back on a row that is meant to be played.
                 val feedMatches = sections
                     .flatMap { it.items }
+                    .filterIsInstance<SpotifyHomeFeedItem.Track>()
                     .distinctBy { it.uri }
-                    .mapNotNull { item ->
-                        val affinity = when (item) {
-                            is SpotifyHomeFeedItem.Track -> TasteEngine.cardAffinity(
-                                learned,
-                                item.artists.map { it.id },
-                                item.artists.map { it.name },
-                            )
-                            is SpotifyHomeFeedItem.Album -> TasteEngine.cardAffinity(
-                                learned,
-                                item.artists.map { it.id },
-                                item.artists.map { it.name },
-                            )
-                            is SpotifyHomeFeedItem.Playlist -> 0
-                            is SpotifyHomeFeedItem.Artist -> TasteEngine.cardAffinity(
-                                learned,
-                                listOf(item.id),
-                                listOf(item.name),
-                            )
-                        }
-                        if (affinity > 0) item to affinity else null
+                    .mapNotNull { track ->
+                        val affinity = TasteEngine.cardAffinity(
+                            learned,
+                            track.artists.map { it.id },
+                            track.artists.map { it.name },
+                        )
+                        if (affinity > 0) track to affinity else null
                     }
                     .sortedByDescending { it.second }
                     .map { it.first }

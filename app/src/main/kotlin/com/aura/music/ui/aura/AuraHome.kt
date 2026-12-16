@@ -170,6 +170,27 @@ fun AuraHome(
 
     LaunchedEffect(Unit) { viewModel.loadHomeData() }
 
+    // A profile switch or a finished Spotify login changes who Home is built for, and the
+    // ViewModel outlives both — so reload whenever either identity boundary moves. The first
+    // composition only records the starting identities; reloading then would duplicate the
+    // cold-start load. Switching between two signed-in profiles is why the profile id is its
+    // own key: the login flag does not move in that case.
+    val homeContext = androidx.compose.ui.platform.LocalContext.current
+    val homeProfileStore = remember {
+        dagger.hilt.android.EntryPointAccessors.fromApplication(
+            homeContext.applicationContext,
+            com.aura.music.di.ProfileStoreEntryPoint::class.java,
+        ).profileStore()
+    }
+    val switchProfileId by homeProfileStore.activeProfileId.collectAsStateWithLifecycle()
+    var identity by remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+    LaunchedEffect(switchProfileId, isSpotifyLoggedIn) {
+        val key = "${switchProfileId.orEmpty()}|$isSpotifyLoggedIn"
+        val previous = identity
+        identity = key
+        if (previous != null && previous != key) viewModel.refresh()
+    }
+
     val playTrack: (SpotifyTrack) -> Unit = { track ->
         if (!isListenTogetherGuest) {
             playerConnection.playQueue(

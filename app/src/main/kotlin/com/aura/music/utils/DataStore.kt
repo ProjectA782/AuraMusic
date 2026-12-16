@@ -8,6 +8,7 @@ package com.aura.music.utils
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -61,7 +62,21 @@ fun <T> rememberProfilePreference(
 ): MutableState<T> {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val dataStore = remember(context) { context.activeProfileDataStore() }
+    val profileStore = remember(context) {
+        dagger.hilt.android.EntryPointAccessors.fromApplication(
+            context.applicationContext,
+            com.aura.music.di.ProfileStoreEntryPoint::class.java,
+        ).profileStore()
+    }
+    val activeProfileId by profileStore.activeProfileId.collectAsStateWithLifecycle()
+    // The store has to follow the active profile. Resolving it once left every reader here —
+    // the login state included — collecting the store of the profile the screen was first
+    // composed under, so after a switch the screen showed the previous profile's login until
+    // the process restarted, and a login wrote tokens nobody was watching.
+    val dataStore = remember(context, activeProfileId) {
+        activeProfileId?.let { profileStore.dataStoreFor(it) }
+            ?: context.activeProfileDataStore()
+    }
 
     val state =
         remember(dataStore) {
