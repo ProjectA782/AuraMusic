@@ -286,7 +286,9 @@ fun AuraHome(
     }
 
     // Reshuffle: a fresh 60 from this profile's favourites + most-played, taste-weighted
-    // so the draw differs on every press while sticking to what this profile loves.
+    // so the draw differs on every press while sticking to what this profile loves. A
+    // profile that is signed in but has no local plays yet draws from its Spotify top
+    // artists instead, so the row is playable from its first day.
     val playReshuffle: () -> Unit = {
         val profile = tasteProfile
         val picks = profile?.let { TasteEngine.reshuffle(it) }.orEmpty()
@@ -298,6 +300,36 @@ fun AuraHome(
                     items = picks.map { it.toMediaMetadata().toMediaItem() },
                 ),
             )
+        } else {
+            val seedIds = profile?.let { TasteEngine.seedArtistIds(it) }.orEmpty()
+            if (seedIds.isNotEmpty()) {
+                scope.launch(Dispatchers.IO) {
+                    val perSeed = coroutineScope {
+                        seedIds.map { artistId ->
+                            async(Dispatchers.IO) {
+                                Spotify.artistTopTracks(artistId).getOrNull()?.tracks.orEmpty()
+                            }
+                        }.awaitAll()
+                    }
+                    val tracks = perSeed.flatten()
+                        .filter { track -> track.id.isNotEmpty() && !track.isLocal }
+                        .distinctBy { track -> track.id }
+                        .shuffled()
+                        .take(TasteEngine.RESHUFFLE_SIZE)
+                    if (tracks.isNotEmpty()) {
+                        withContext(Dispatchers.Main) {
+                            playerConnection.playQueue(
+                                SpotifyPlaylistQueue(
+                                    playlistId = "aura_reshuffle",
+                                    initialTracks = tracks,
+                                    startIndex = 0,
+                                    mapper = spotifyMapper,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -326,9 +358,12 @@ fun AuraHome(
     // exactly: shifting the rows below while the Reshuffle row itself is absent leaves a hole
     // (a row index with no tiles) that swallows every press aimed at it, which is why UP out of
     // New Releases dead-stopped on a profile with no play history.
+    val tasteReady = tasteProfile?.let {
+        it.pool.isNotEmpty() || it.spotifyArtistIds.isNotEmpty()
+    } == true
     val reshuffleRowIndex = sections
         .indexOfFirst { it.title == "spotify_new_releases" }
-        .takeIf { it >= 0 && tasteProfile?.pool?.isNotEmpty() == true }
+        .takeIf { it >= 0 && tasteReady }
     val totalRowCount = sections.size + if (reshuffleRowIndex != null) 1 else 0
     val tvShell = LocalAuraTvShell.current
     // Which of the hero's recommended cards is showing. Saved so a scroll away and back, or a

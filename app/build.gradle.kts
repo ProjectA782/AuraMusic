@@ -63,9 +63,9 @@ android {
         // package with a different APK of the same versionCode, so every published release moves
         // this number as well: 1 was v1.0.0 and v1.0.1, 2 is v1.0.2, 3 is v1.0.3, 4 is v1.0.4,
         // 5 is v1.0.5, 6 is v1.0.6, 7 is v1.0.7, 8 is v1.0.8, 9 is v1.0.9, 10 is v1.0.10,
-        // 11 is v1.0.11.
-        versionCode = 11
-        versionName = versionNameOverride ?: "1.0.11"
+        // 11 is v1.0.11, 12 is v1.0.12.
+        versionCode = 12
+        versionName = versionNameOverride ?: "1.0.12"
         val baseVersionName = requireNotNull(versionName)
         buildConfigField("String", "BASE_VERSION_NAME", "\"$baseVersionName\"")
         buildCommit?.let { versionName = "$baseVersionName+$it" }

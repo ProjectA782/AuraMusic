@@ -146,6 +146,12 @@ private const val ForYouNeighbourTracksPerArtist = 3
 /** One expansion round-trip must not hold Home publishing past this. */
 private const val ForYouExpandTimeoutMs = 2_500L
 
+/** Spotify top-artist ranking used to seed a signed-in profile that has no local plays. */
+private const val TasteSeedArtistLimit = 12
+
+/** The seed ranking is a nicety on the first load of a fresh profile; never hold Home for it. */
+private const val TasteSeedTimeoutMs = 4_000L
+
 internal fun buildSpeedDialItems(
     pinned: List<YTItem>,
     keepListening: List<YTItem>,
@@ -759,7 +765,19 @@ class HomeViewModel @Inject constructor(
             // Learn this profile's taste from its own play history, then rank the New
             // Releases albums it already fetched by that taste — newest wins ties, and
             // the ≤10-day NEW badge is decided at render time from each album's date.
-            val learned = TasteEngine.learn(profileDb.tastePoolSongs())
+            var learned = TasteEngine.learn(profileDb.tastePoolSongs())
+            if (learned.pool.isEmpty() && hasSpotifySession) {
+                // A freshly signed-in profile has no local plays yet, so the learned pool is
+                // empty and both For you and Reshuffle would stay blank until the first play.
+                // Ask Spotify who this listener actually listens to and seed from that ranking.
+                val spotifyTop = withTimeoutOrNull(TasteSeedTimeoutMs) {
+                    Spotify.topArtists(limit = TasteSeedArtistLimit).getOrNull()?.items
+                }.orEmpty()
+                if (spotifyTop.isNotEmpty()) {
+                    learned = TasteEngine.seedFromSpotifyArtists(learned, spotifyTop)
+                    Timber.d("taste: seeded from Spotify top artists (${spotifyTop.size}) — this profile has no local plays yet")
+                }
+            }
             tasteProfile.value = learned
             Timber.d(
                 "taste: pool=${learned.pool.size} topArtists=${learned.topArtistNames.take(5)}",
@@ -1051,8 +1069,15 @@ class HomeViewModel @Inject constructor(
         if (names.isEmpty()) return emptyList()
 
         val startedAt = System.currentTimeMillis()
-        val seeds = coroutineScope {
-            names.map { name ->
+        // Ids already resolved for this profile (Spotify seeding, or an earlier load) are used
+        // as they are; only the rest cost a name search. A near miss is a different artist, so
+        // a search only counts on an exact-name match.
+        val known = names.mapNotNull { name ->
+            learned.spotifyArtistIds[name.lowercase()]?.let { name.lowercase() to it }
+        }.toMap()
+        val unknown = names.filter { it.lowercase() !in known }
+        val searched = coroutineScope {
+            unknown.map { name ->
                 async(Dispatchers.IO) {
                     name to withTimeoutOrNull(ForYouExpandTimeoutMs) {
                         Spotify.search(name, types = listOf("artist"), limit = 5)
@@ -1063,6 +1088,7 @@ class HomeViewModel @Inject constructor(
                 }
             }.map { deferred -> deferred.await() }
         }.mapNotNull { (name, id) -> id?.let { name.lowercase() to it } }.toMap()
+        val seeds = known + searched
 
         // Publish back so Reshuffle and later loads can reuse the resolution.
         val resolved = TasteEngine.withSpotifySeeds(tasteProfile.value ?: learned, seeds)

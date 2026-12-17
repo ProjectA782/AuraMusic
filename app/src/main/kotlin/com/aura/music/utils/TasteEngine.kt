@@ -2,6 +2,7 @@ package com.aura.music.utils
 
 import com.aura.music.db.entities.Song
 import com.aura.spotify.models.SpotifyAlbum
+import com.aura.spotify.models.SpotifyArtist
 import com.aura.spotify.models.SpotifySimpleArtist
 import com.aura.spotify.models.SpotifyTrack
 import java.time.LocalDate
@@ -73,7 +74,32 @@ object TasteEngine {
 
     /** Attaches Spotify artist ids resolved from [topArtistNames]; keeps the learned weights. */
     fun withSpotifySeeds(profile: TasteProfile, seeds: Map<String, String>): TasteProfile =
-        profile.copy(spotifyArtistIds = seeds)
+        profile.copy(spotifyArtistIds = profile.spotifyArtistIds + seeds)
+
+    /**
+     * Seeds a profile that has no local plays yet from Spotify's own top-artist ranking.
+     * A freshly signed-in profile has nothing in its Room history, so without this the taste
+     * pool — and with it For you and Reshuffle — stayed blank until the first play landed.
+     */
+    fun seedFromSpotifyArtists(profile: TasteProfile, artists: List<SpotifyArtist>): TasteProfile {
+        if (artists.isEmpty()) return profile
+        val weights = LinkedHashMap(profile.artistWeights)
+        val ids = LinkedHashMap(profile.spotifyArtistIds)
+        val names = profile.topArtistNames.toMutableList()
+        artists.forEachIndexed { index, artist ->
+            val key = artist.name.lowercase()
+            if (key.isBlank()) return@forEachIndexed
+            if (weights[key] == null) weights[key] = (1.0 - index * 0.05).coerceAtLeast(0.25)
+            if (artist.id.isNotBlank() && ids[key] == null) ids[key] = artist.id
+            if (artist.name in names) return@forEachIndexed
+            names += artist.name
+        }
+        return profile.copy(
+            artistWeights = weights,
+            spotifyArtistIds = ids,
+            topArtistNames = names.take(TOP_ARTISTS_KEPT),
+        )
+    }
 
     /** Spotify ids for the top learned artists, best first. */
     fun seedArtistIds(profile: TasteProfile): List<String> =
